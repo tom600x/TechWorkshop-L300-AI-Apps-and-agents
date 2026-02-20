@@ -15,7 +15,7 @@ import logging
 
 # Azure & OpenAI Imports
 from azure.ai.projects import AIProjectClient
-from azure.identity import DefaultAzureCredential
+from azure.identity import DefaultAzureCredential, AzureCliCredential
 from openai import AzureOpenAI
 # from azure.monitor.opentelemetry import configure_azure_monitor
 # from azure.ai.agents.telemetry import trace_function
@@ -42,7 +42,7 @@ from utils.message_utils import (
 # Agent Imports
 from app.tools.understandImage import get_image_description
 from services.agent_service import get_or_create_agent_processor
-# from app.tools.singleAgentExample import generate_response
+from app.tools.singleAgentExample import generate_response
 # from app.tools.aiSearchTools import product_recommendations
 # from app.tools.imageCreationTool import create_image
 # from app.servers.mcp_inventory_server import mcp as inventory_mcp
@@ -118,11 +118,36 @@ app = FastAPI()
 # app.mount("/mcp-inventory/", inventory_mcp_app)
 project_endpoint = os.environ.get("FOUNDRY_ENDPOINT")
 if not project_endpoint:
-    raise ValueError("FOUNDRY_ENDPOINT environment variable is required")
-project_client = AIProjectClient(
-    endpoint=project_endpoint,
-    credential=DefaultAzureCredential(),
-)
+    project_client = None
+    logger.warning("FOUNDRY_ENDPOINT not set; running without Foundry project client")
+else:
+    # Prefer Azure CLI credential when available (interactive development).
+    # Fallback to DefaultAzureCredential if CLI credential isn't available.
+    project_client = None
+    try:
+        try:
+            cli_cred = AzureCliCredential()
+            # quick check to surface any CLI auth errors early
+            try:
+                _ = cli_cred.get_token("https://management.azure.com/.default")
+                project_client = AIProjectClient(endpoint=project_endpoint, credential=cli_cred)
+                logger.info("Using AzureCliCredential for Foundry project client")
+            except Exception:
+                raise
+        except Exception:
+            # Fallback to DefaultAzureCredential
+            credential = DefaultAzureCredential()
+            # quick check to raise if credentials misconfigured
+            try:
+                _ = credential.get_token("https://management.azure.com/.default")
+                project_client = AIProjectClient(endpoint=project_endpoint, credential=credential)
+                logger.info("Using DefaultAzureCredential for Foundry project client")
+            except Exception as e:
+                project_client = None
+                logger.warning("DefaultAzureCredential failed; Foundry integration disabled", exc_info=True)
+    except Exception:
+        project_client = None
+        logger.warning("Failed to create AIProjectClient; continuing without Foundry integration", exc_info=True)
 
 # # LLM client for the handoff service.
 # # Retrieves an AzureOpenAI client from the project client.
@@ -183,6 +208,11 @@ async def websocket_endpoint(websocket: WebSocket):
         start_time = time.time()
         with tracer.start_as_current_span("Run Customer Loyalty Thread"):
             nonlocal session_discount_percentage, session_loyalty_response
+            # If Foundry/Azure project client isn't configured, skip external call
+            if project_client is None:
+                session_loyalty_response = {"answer": "Customer loyalty agent not configured (Foundry client unavailable).", "agent": "customer_loyalty"}
+                log_timing("Customer Loyalty Task", start_time, "Foundry client not configured")
+                return
             message = f"Calculate discount for the customer with id {customer_id}"
             customer_loyalty_id = validated_env_vars.get('customer_loyalty')
             if not customer_loyalty_id:
@@ -245,15 +275,15 @@ async def websocket_endpoint(websocket: WebSocket):
             
             chat_history = parse_conversation_history(conversation_history, chat_history, user_message)
             
-            await websocket.send_text(fast_json_dumps({"answer": "This application is not yet ready to serve results. Please check back later.", "agent": None, "cart": persistent_cart}))
+        #    await websocket.send_text(fast_json_dumps({"answer": "This application is not yet ready to serve results. Please check back later.", "agent": None, "cart": persistent_cart}))
 
-            # # Single-agent example
-            # try:
-            #     response = generate_response(user_message)
-            #     await websocket.send_text(fast_json_dumps({"answer": response, "agent": "single", "cart": persistent_cart}))
-            # except Exception as e:
-            #     logger.error("Error during single-agent response generation", exc_info=True)
-            #     await websocket.send_text(fast_json_dumps({"answer": "Error during single-agent response generation", "error": str(e), "cart": persistent_cart}))
+             # Single-agent example
+            try:
+                 response = generate_response(user_message)
+                 await websocket.send_text(fast_json_dumps({"answer": response, "agent": "single", "cart": persistent_cart}))
+            except Exception as e:
+                 logger.error("Error during single-agent response generation", exc_info=True)
+                 await websocket.send_text(fast_json_dumps({"answer": "Error during single-agent response generation", "error": str(e), "cart": persistent_cart}))
 
             # # Multi-agent example with MCP inventory server and handoff service
             # # Run customer loyalty task only once when session starts

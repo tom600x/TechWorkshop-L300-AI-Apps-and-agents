@@ -1,6 +1,7 @@
 import logging
 import json
 import os
+from pathlib import Path
 from typing import Any
 import requests
 
@@ -9,7 +10,9 @@ from azure.identity import DefaultAzureCredential
 from azure.core.exceptions import AzureError
 from dotenv import load_dotenv
 
-load_dotenv()
+_src_dir = Path(__file__).resolve().parents[1]
+load_dotenv(_src_dir / ".env")
+load_dotenv(override=False)
 
 # CONFIGURATIONS - Replace with your actual values or set as env vars
 COSMOS_ENDPOINT = os.environ.get("COSMOS_ENDPOINT")
