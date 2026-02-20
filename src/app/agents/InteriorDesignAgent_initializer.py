@@ -2,7 +2,7 @@ import os
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from azure.ai.projects import AIProjectClient
-from azure.identity import DefaultAzureCredential
+from azure.identity import DefaultAzureCredential, AzureCliCredential
 from dotenv import load_dotenv
 from agent_processor import create_function_tool_for_agent
 from agent_initializer import initialize_agent
@@ -15,9 +15,20 @@ with open(ID_PROMPT_TARGET, 'r', encoding='utf-8') as file:
 
 project_endpoint = os.environ["FOUNDRY_ENDPOINT"]
 
+# Prefer Azure CLI credential for local dev, fall back to DefaultAzureCredential
+try:
+    cli_cred = AzureCliCredential()
+    # Quick token check to ensure CLI is usable
+    cli_cred.get_token("https://management.azure.com/.default")
+    credential = cli_cred
+    print("Using AzureCliCredential")
+except Exception:
+    credential = DefaultAzureCredential()
+    print("Using DefaultAzureCredential")
+
 project_client = AIProjectClient(
     endpoint=project_endpoint,
-    credential=DefaultAzureCredential(),
+    credential=credential,
 )
 
 # Define the set of user-defined callable functions to use as tools (from MCP client)

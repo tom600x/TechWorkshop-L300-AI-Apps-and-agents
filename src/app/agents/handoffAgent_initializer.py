@@ -7,7 +7,7 @@ from azure.ai.projects.models import (
     PromptAgentDefinitionText,
     ResponseTextFormatConfigurationJsonSchema
 ) 
-from azure.identity import DefaultAzureCredential
+from azure.identity import DefaultAzureCredential, AzureCliCredential
 from dotenv import load_dotenv
 from services.handoff_service import IntentClassification
 
@@ -19,9 +19,20 @@ with open(HANDOFF_AGENT_PROMPT_PATH, 'r', encoding='utf-8') as file:
 
 project_endpoint = os.environ["FOUNDRY_ENDPOINT"]
 
+# Prefer Azure CLI credential for local dev, fall back to DefaultAzureCredential
+try:
+    cli_cred = AzureCliCredential()
+    # Quick token check to ensure CLI is usable
+    cli_cred.get_token("https://management.azure.com/.default")
+    credential = cli_cred
+    print("Using AzureCliCredential")
+except Exception:
+    credential = DefaultAzureCredential()
+    print("Using DefaultAzureCredential")
+
 project_client = AIProjectClient(
     endpoint=project_endpoint,
-    credential=DefaultAzureCredential(),
+    credential=credential,
 )
 
 project_client=project_client
