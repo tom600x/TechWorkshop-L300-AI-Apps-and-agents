@@ -15,7 +15,8 @@ from agent_framework import (
     # ChatAgent,  # OLD: Removed - replaced with Agent
     Agent,  # NEW: Correct class name in agent_framework
     BaseChatClient,
-    # ai_function,  # OLD: Doesn't exist in current agent_framework, not used
+    # ai_function,  # OLD: Doesn't exist in current agent_framework
+    tool,  # NEW: Correct decorator for defining tools
 )
 from agent_framework.openai import OpenAIChatClient
 from agent_framework.azure import AzureOpenAIChatClient
@@ -119,6 +120,57 @@ def _get_openai_chat_completion_service() -> OpenAIChatClient:
 
 # endregion
 
+# region Get Products
+
+# @ai_function(  # OLD: Decorator doesn't exist
+@tool(  # NEW: Correct decorator
+    name='get_products',
+    description='Retrieves a set of products based on a natural language user query.'
+)
+def get_products(
+    # self,  # OLD: Not a method, removed
+    question: Annotated[
+        str, 'Natural language query to retrieve products, e.g. "What kinds of paint rollers do you have in stock?"'
+    ],
+) -> list[dict[str, Any]]:
+    try:
+        # Simulate product retrieval based on the question
+        # In a real implementation, this would query a database or external service
+        product_dict = [
+            {
+                "id": "1",
+                "name": "Eco-Friendly Paint Roller",
+                "type": "Paint Roller",
+                "description": "A high-quality, eco-friendly paint roller for smooth finishes.",
+                "punchLine": "Roll with the best, paint with the rest!",
+                "price": 15.99
+            },
+            {
+                "id": "2",
+                "name": "Premium Paint Brush Set",
+                "type": "Paint Brush",
+                "description": "A set of premium paint brushes for detailed work and fine finishes.",
+                "punchLine": "Brush up your skills with our premium set!",
+                "price": 25.49
+            },
+            {
+                "id": "3",
+                "name": "All-Purpose Paint Tray",
+                "type": "Paint Tray",
+                "description": "A durable paint tray suitable for all types of rollers and brushes.",
+                "punchLine": "Tray it, paint it, love it!",
+                "price": 9.99
+            }
+        ]
+        return product_dict
+    except Exception as e:
+        return f'Product recommendation failed: {e!s}'
+
+
+# endregion
+
+
+
 # region Response Format
 
 
@@ -139,12 +191,62 @@ class AgentFrameworkProductManagementAgent:
 
     # agent: ChatAgent  # OLD: ChatAgent doesn't exist
     agent: Agent  # NEW: Correct type annotation
-    thread: AgentThread = None
+    # thread: AgentThread = None  # OLD: Single thread doesn't support multiple sessions
+    threads: dict[str, AgentThread] = {}  # NEW: Dictionary of threads per session
     SUPPORTED_CONTENT_TYPES = ['text', 'text/plain']
 
     def __init__(self):
+        # Initialize threads dictionary
+        self.threads = {}
         # Configure the chat completion service explicitly
         chat_service = get_chat_completion_service(ChatServices.AZURE_OPENAI)
+
+        # Define an MarketingAgent to handle marketing-related tasks
+        # marketing_agent = Agent(chat_client=chat_service, ...)  # OLD
+        marketing_agent = Agent(  # NEW: Correct parameter
+            client=chat_service,
+            name='MarketingAgent',
+            instructions=(
+                'You specialize in planning and recommending marketing strategies for products. '
+                'This includes identifying target audiences, making product descriptions better, and suggesting promotional tactics. '
+                'Your goal is to help businesses effectively market their products and reach their desired customers.'
+            ),
+        )
+
+        # Define an RankerAgent to sort and recommend results
+        # ranker_agent = Agent(chat_client=chat_service, ...)  # OLD
+        ranker_agent = Agent(  # NEW: Correct parameter
+            client=chat_service,
+            name='RankerAgent',
+            instructions=(
+                'You specialize in ranking and recommending products based on various criteria. '
+                'This includes analyzing product features, customer reviews, and market trends to provide tailored suggestions. '
+                'Your goal is to help customers find the best products for their needs.'
+            ),
+        )
+
+        # Define a ProductAgent to retrieve products from the Zava catalog
+        # product_agent = Agent(  # Commented out - not used
+        #     chat_client=chat_service,  # OLD: parameter name
+        #     client=chat_service,  # NEW: Correct parameter name
+        product_agent = Agent(
+            client=chat_service,  # NEW: Correct parameter name
+            name='ProductAgent',
+            instructions=("""
+                You specialize in handling product-related requests from customers and employees.
+                This includes providing a list of products, identifying available quantities,
+                providing product prices, and giving product descriptions as they exist in the product catalog.
+                Your goal is to assist customers promptly and accurately with all product-related inquiries.
+                You are a helpful assistant that MUST use the get_products tool to answer all the questions from user.
+                You MUST NEVER answer from your own knowledge UNDER ANY CIRCUMSTANCES.
+                You MUST only use products from the get_products tool to answer product-related questions.
+                Do not ask the user for more information about the products; instead use the get_products tool to find the
+                relevant products and provide the information based on that.
+                Do not make up any product information. Use only the product information from the get_products tool.
+                """
+            ),
+            tools=get_products,
+        )
 
         # Define the main ProductManagerAgent to delegate tasks to the appropriate agents
         # self.agent = ChatAgent(  # OLD: ChatAgent doesn't exist
@@ -154,17 +256,12 @@ class AgentFrameworkProductManagementAgent:
             name='ProductManagerAgent',
             instructions=(
                 "Your role is to carefully analyze the user's request and respond as best as you can. "
-                'Your primary goal is precise and efficient delegation to ensure customers and employees receive accurate and specialized '
-                'assistance promptly.\n\n'
-                'IMPORTANT: You must ALWAYS respond with a valid JSON object in the following format:\n'
-                '{"status": "<status>", "message": "<your response>"}\n\n'
-                'Where status is one of: "input_required", "completed", or "error".\n'
-                '- Use "input_required" when you need more information from the user.\n'
-                '- Use "completed" when the task is finished.\n'
-                '- Use "error" when something went wrong.\n\n'
-                'Never respond with plain text. Always use the JSON format above.'
+                'Your primary goal is precise and efficient delegation to ensure customers and employees receive accurate and specialized assistance promptly.'
+                'Whenever a user query is related to retrieving product information, you MUST delegate the task to the ProductAgent.'
+                'Use the MarketingAgent for marketing-related queries and the RankerAgent for product ranking and recommendation tasks.'
+                'You may use these agents in conjunction with each other to provide comprehensive responses to user queries.'
             ),
-            tools=[],
+            tools=[product_agent.as_tool(), marketing_agent.as_tool(), ranker_agent.as_tool()],
         )
 
     async def invoke(self, user_input: str, session_id: str) -> dict[str, Any]:
@@ -183,12 +280,13 @@ class AgentFrameworkProductManagementAgent:
         # Use Agent Framework's run for a single shot
         response = await self.agent.run(
             messages=user_input,
-            thread=self.thread,
-            response_format=ResponseFormat,
+            thread=self.threads[session_id],  # NEW: Use session-specific thread
+            # response_format=ResponseFormat,  # OLD: Removed - model doesn't respect this and returns plain text
         )
         # return self._get_agent_response(response.text)  # OLD: response.text may not exist
         # NEW: Extract text from response messages
-        response_text = response.messages[-1].content if response.messages else ""
+        # response_text = response.messages[-1].content if response.messages else ""  # OLD: Message has no 'content' attribute
+        response_text = response.messages[-1].text if response.messages else ""  # NEW: Use 'text' attribute
         return self._get_agent_response(response_text)
 
     async def stream(
@@ -215,7 +313,7 @@ class AgentFrameworkProductManagementAgent:
         # async for chunk in self.agent.run_stream(  # OLD: run_stream doesn't exist
         async for chunk in self.agent.run(  # NEW: Use run with stream=True
             messages=user_input,
-            thread=self.thread,
+            thread=self.threads[session_id],  # NEW: Use session-specific thread
             stream=True,  # NEW: Enable streaming
         ):
             # if chunk.text:  # OLD: Check for text attribute
@@ -223,8 +321,10 @@ class AgentFrameworkProductManagementAgent:
             # NEW: Extract content from streaming updates
             if hasattr(chunk, 'messages') and chunk.messages:
                 for msg in chunk.messages:
-                    if hasattr(msg, 'content') and msg.content:
-                        chunks.append(msg.content)
+                    # if hasattr(msg, 'content') and msg.content:  # OLD: Message has no 'content' attribute
+                    #     chunks.append(msg.content)
+                    if hasattr(msg, 'text') and msg.text:  # NEW: Use 'text' attribute
+                        chunks.append(msg.text)
 
         if chunks:
             # yield self._get_agent_response(sum(chunks[1:], chunks[0]))  # OLD: sum() doesn't work with strings
@@ -243,35 +343,43 @@ class AgentFrameworkProductManagementAgent:
         Returns:
             dict: A dictionary containing the content, task completion status, and user input requirement.
         """
-        structured_response = ResponseFormat.model_validate_json(
-            message
-        )
-
         default_response = {
             'is_task_complete': False,
             'require_user_input': True,
             'content': 'We are unable to process your request at the moment. Please try again.',
         }
 
-        if isinstance(structured_response, ResponseFormat):
-            response_map = {
-                'input_required': {
-                    'is_task_complete': False,
-                    'require_user_input': True,
-                },
-                'error': {
-                    'is_task_complete': False,
-                    'require_user_input': True,
-                },
-                'completed': {
-                    'is_task_complete': True,
-                    'require_user_input': False,
-                },
-            }
+        # Try to parse as JSON first
+        try:
+            structured_response = ResponseFormat.model_validate_json(message)
+            
+            if isinstance(structured_response, ResponseFormat):
+                response_map = {
+                    'input_required': {
+                        'is_task_complete': False,
+                        'require_user_input': True,
+                    },
+                    'error': {
+                        'is_task_complete': False,
+                        'require_user_input': True,
+                    },
+                    'completed': {
+                        'is_task_complete': True,
+                        'require_user_input': False,
+                    },
+                }
 
-            response = response_map.get(structured_response.status)
-            if response:
-                return {**response, 'content': structured_response.message}
+                response = response_map.get(structured_response.status)
+                if response:
+                    return {**response, 'content': structured_response.message}
+        except Exception:
+            # If JSON parsing fails, treat as plain text response
+            # Agent responded with plain text instead of JSON, so wrap it
+            return {
+                'is_task_complete': False,
+                'require_user_input': True,
+                'content': message if message else default_response['content']
+            }
 
         return default_response
 
@@ -281,9 +389,12 @@ class AgentFrameworkProductManagementAgent:
         Args:
             session_id (str): Unique identifier for the session.
         """
-        if self.thread is None or self.thread.service_thread_id != session_id:
+        # Check if thread exists for this session
+        if session_id not in self.threads:
             # self.thread = self.agent.get_new_thread(thread_id=session_id)  # OLD: parameter name changed
-            self.thread = self.agent.get_new_thread(service_thread_id=session_id)  # NEW: Correct parameter name
+            # self.thread = self.agent.get_new_thread(service_thread_id=session_id)  # OLD: Causes conversation_id to be passed to Azure OpenAI which doesn't support it
+            # NEW: Use local thread storage instead of service-managed threads to avoid passing conversation_id to Azure OpenAI
+            self.threads[session_id] = self.agent.get_new_thread()  # Creates local thread without service_thread_id
 
 
 # endregion
